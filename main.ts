@@ -87,6 +87,34 @@ function view(asset: string): AssetView {
   return v;
 }
 
+/** Highest close of the W closes before the current one (null: not enough
+ *  history yet). The scan never includes the current close. */
+function highestPrev(v: AssetView): bigint | null {
+  if (v.hist.length <= W) return null;
+  let mx = v.hist[v.hist.length - W - 1];
+  for (let i = v.hist.length - W; i < v.hist.length - 1; i++) {
+    if (v.hist[i] > mx) mx = v.hist[i];
+  }
+  return mx;
+}
+
+/** Lowest close of the W closes before the current one (null: not enough
+ *  history yet). Same window as highestPrev, mirrored. */
+function lowestPrev(v: AssetView): bigint | null {
+  if (v.hist.length <= W) return null;
+  let mn = v.hist[v.hist.length - W - 1];
+  for (let i = v.hist.length - W; i < v.hist.length - 1; i++) {
+    if (v.hist[i] < mn) mn = v.hist[i];
+  }
+  return mn;
+}
+
+/** Trailing stop: the close is at least 2% below the peak close since
+ *  entry. Exact BigInt comparison, same arithmetic as the inline test. */
+function belowTrailingStop(v: AssetView, cl: bigint): boolean {
+  return v.peak !== null && cl * DEN <= v.peak * STOP_NUM;
+}
+
 /**
  * Every line of stdin, split on "\n" alone and decoded as UTF-8: a "\r" stays
  * inside its line (the replay never sends one), an empty line is a line, and
@@ -165,33 +193,25 @@ function decide(line: string): string {
 
   if (v.held) {
     // Trailing stop: 2% below the peak close since entry.
-    if (v.peak !== null && cl * DEN <= v.peak * STOP_NUM) {
+    if (belowTrailingStop(v, cl)) {
       v.pending = { side: 'sell', t: tt };
       v.lastExit = k;
       return '{"action":"sell","pct":100}\n';
     }
     // Breakdown: below the lowest close of the previous W closes.
-    if (v.hist.length > W) {
-      let mn = v.hist[v.hist.length - W - 1];
-      for (let i = v.hist.length - W; i < v.hist.length - 1; i++) {
-        if (v.hist[i] < mn) mn = v.hist[i];
-      }
-      if (cl * DEN <= mn * DOWN_NUM) {
-        v.pending = { side: 'sell', t: tt };
-        v.lastExit = k;
-        return '{"action":"sell","pct":100}\n';
-      }
+    const mn = lowestPrev(v);
+    if (mn !== null && cl * DEN <= mn * DOWN_NUM) {
+      v.pending = { side: 'sell', t: tt };
+      v.lastExit = k;
+      return '{"action":"sell","pct":100}\n';
     }
     return HOLD;
   }
 
   // Not held: a fresh 32-hour-high breakout of at least 1.25%.
-  if (v.hist.length <= W) return HOLD;
+  const mx = highestPrev(v);
+  if (mx === null) return HOLD;
   if (k - v.lastExit < COOLDOWN) return HOLD;
-  let mx = v.hist[v.hist.length - W - 1];
-  for (let i = v.hist.length - W; i < v.hist.length - 1; i++) {
-    if (v.hist[i] > mx) mx = v.hist[i];
-  }
   if (cl * DEN >= mx * BRK_NUM) {
     v.pending = { side: 'buy', t: tt };
     return '{"action":"buy","pct":20}\n';
